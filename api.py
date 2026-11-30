@@ -91,6 +91,7 @@ from jobscraper.recommend import (
     search_phrase,
 )
 from jobscraper.score_config import score_config
+from jobscraper.preferred_jobs import jobs_for_profile, preferred_status, scheduled_preferred_scrape
 from jobscraper.signup_digest import digest_status, send_signup_digest
 from jobscraper.linkedin_profile import LinkedInProfileError, autofill_from_linkedin
 from jobscraper.profile_autofill import autofill_from_parsed
@@ -311,7 +312,8 @@ def scheduled_scrape() -> None:
 def _start_scheduler() -> BackgroundScheduler | None:
     scrape_on = _truthy("SCRAPE_SCHEDULE_ENABLED", "true")
     report = digest_status()
-    if not scrape_on and not report["enabled"]:
+    preferred = preferred_status()
+    if not scrape_on and not report["enabled"] and not preferred["enabled"]:
         log.info("Scrape schedule disabled")
         return None
     tz_name = _env("SCRAPE_TZ", "Asia/Riyadh") or "Asia/Riyadh"
@@ -337,6 +339,20 @@ def _start_scheduler() -> BackgroundScheduler | None:
             misfire_grace_time=3600,
         )
         log.info("Signup digest: %s %s on WhatsApp", report["at"], report["tz"])
+    if preferred["enabled"]:
+        scheduler.add_job(
+            scheduled_preferred_scrape,
+            "cron",
+            day=1,
+            hour=4,
+            minute=0,
+            id="preferred-jobs",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=6 * 3600,
+        )
+        log.info("Preferred jobs scrape: day 1 at 04:00 %s", tz_name)
     if not scrape_on:
         scheduler.start()
         log.info("Scrape schedule disabled")
@@ -462,7 +478,7 @@ async def lifespan(_app):
 
 app = FastAPI(
     title="Job Discovery",
-    description="Job listings API, skill-based job recommendations, resume/CV parse, profile autofill from a resume, ATS resume score, job-description-to-CV, AI resume generation, AI cover letter generation, resume enhance download, PDF/DOCX conversion, and MySQL job storage.",
+    description="Job listings API, skill-based job recommendations, preferred jobs from company career pages, resume/CV parse, profile autofill from a resume, ATS resume score, job-description-to-CV, AI resume generation, AI cover letter generation, resume enhance download, PDF/DOCX conversion, and MySQL job storage.",
     version="1.9.0",
     lifespan=lifespan,
     redirect_slashes=False,
@@ -1714,6 +1730,7 @@ def health():
         "jobs_list": True,
         "jobs_recommend": True,
         "company_careers": True,
+        "preferred_jobs": True,
         "events": True,
         "country": "Saudi Arabia",
         "save_fix": 4,
@@ -1743,6 +1760,7 @@ def health():
         "headcount": headcount_status(),
         "ats_boards": ats_boards_status(),
         "events_feed": events_status(),
+        "preferred_jobs_feed": preferred_status(),
         "inactive_sources": inactive_source_ids(),
         "whatsapp_group": _whatsapp_group_status(),
     }
@@ -1960,6 +1978,36 @@ def company_careers(
 def company_careers_post(body: CompanyCareersRequest):
     """Find the company's public career page and return the jobs listed there."""
     return _company_careers(body.company, body.location, body.limit, body.refresh)
+
+
+@app.get("/api/preferred-jobs/{candidate_id}", summary="Career-page jobs for this user's industry")
+def preferred_jobs(
+    candidate_id: str,
+    limit: int = Query(20, ge=1, le=100),
+    page: int = Query(1, ge=1),
+    refresh: bool = Query(False, description="Read the career pages again instead of this month's saved jobs"),
+):
+    """Jobs from the top companies in the industry read from this user's resume.
+
+    The industry comes from the current employer, then the resume text. Each
+    industry has its own company list. Career pages are scraped once a month.
+    """
+    cid, profile = _require_candidate(candidate_id)
+    payload = jobs_for_profile(profile, refresh=refresh)
+    jobs = list(payload.get("jobs") or [])
+    start = (page - 1) * limit
+    page_rows = jobs[start : start + limit]
+    total = len(jobs)
+    return {
+        **payload,
+        "candidate_id": cid,
+        "jobs": page_rows,
+        "count": len(page_rows),
+        "total": total,
+        "limit": limit,
+        "page": page,
+        "pagination": _pagination(total, limit, start),
+    }
 
 
 class EventsRequest(BaseModel):
