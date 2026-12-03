@@ -59,6 +59,7 @@ from jobscraper.events import (
 )
 from jobscraper.gulfdevjobs import gulfdevjobs_status, sync_gulf_jobs
 from jobscraper.headcount import headcount_status, interval_minutes as headcount_interval, scheduled as headcount_scheduled, sync_headcount
+from jobscraper.job_search import matched_on, search_jobs
 from jobscraper.jobspy_source import board_scrape_block
 from jobscraper.sources import (
     envelope as source_envelope,
@@ -478,8 +479,8 @@ async def lifespan(_app):
 
 app = FastAPI(
     title="Job Discovery",
-    description="Job listings API, skill-based job recommendations, preferred jobs from company career pages, resume/CV parse, profile autofill from a resume, ATS resume score, job-description-to-CV, AI resume generation, AI cover letter generation, resume enhance download, PDF/DOCX conversion, and MySQL job storage.",
-    version="1.9.0",
+    description="Job listings API, search by title and description, skill-based job recommendations, preferred jobs from company career pages, resume/CV parse, profile autofill from a resume, ATS resume score, job-description-to-CV, AI resume generation, AI cover letter generation, resume enhance download, PDF/DOCX conversion, and MySQL job storage.",
+    version="1.10.0",
     lifespan=lifespan,
     redirect_slashes=False,
 )
@@ -1728,6 +1729,7 @@ def health():
         "ok": True,
         "service": "job-discovery",
         "jobs_list": True,
+        "jobs_search": True,
         "jobs_recommend": True,
         "company_careers": True,
         "preferred_jobs": True,
@@ -1947,6 +1949,171 @@ def get_jobs(
     elif total == 0 and mysql_configured():
         payload["stored"] = mysql_job_count()
     return payload
+
+
+class JobSearchRequest(BaseModel):
+    title: str = Field("", max_length=200, description="Role to find, for example Full Stack Developer")
+    job_title: str = Field("", max_length=200, description="Alias for title")
+    description: str = Field(
+        "",
+        max_length=8000,
+        description="Skills or duties to find in the posting, for example React, TypeScript, Node.js",
+    )
+    state: str = Field("All")
+    platform: str = Field("All")
+    days: int = Field(0, description="0 returns every job. 1, 3, or 7 keep a shorter window.")
+    city: str = Field("")
+    work_model: str = Field("", description="Comma-separated: remote, hybrid, onsite")
+    job_type: str = Field("", description="Comma-separated: fulltime, contract, parttime, internship")
+    experience_level: str = Field("")
+    visa_sponsorship: str = Field("", description="yes or no")
+    clearance_required: str = Field("", description="yes or no")
+    saudi_national_required: str = Field("", description="yes or no")
+    years: int | None = Field(None, ge=0, le=40)
+    limit: int = Field(20, ge=1, le=100)
+    page: int = Field(1, ge=1)
+
+
+def _search_jobs_payload(
+    *,
+    title: str,
+    job_title: str,
+    description: str,
+    state: str,
+    platform: str,
+    days: int,
+    city: str,
+    work_model: str,
+    job_type: str,
+    experience_level: str,
+    visa_sponsorship: str,
+    clearance_required: str,
+    saudi_national_required: str,
+    years: int | None,
+    limit: int,
+    page: int,
+) -> dict:
+    chosen_title = (title or job_title or "").strip()
+    chosen_description = (description or "").strip()
+    if not chosen_title and not chosen_description:
+        raise HTTPException(
+            status_code=400,
+            detail="Send a title, a description, or both. Example: title=Full Stack Developer&description=React, TypeScript, Node.js",
+        )
+    pool = load_jobs(description_chars=4000)
+    filtered = filter_jobs(pool, [], state, platform, days, city)
+    filtered = apply_listing_filters(
+        filtered,
+        work_model=work_model,
+        job_type=job_type,
+        experience_level=experience_level,
+        visa_sponsorship=visa_sponsorship,
+        clearance_required=clearance_required,
+        saudi_national_required=saudi_national_required,
+        years=years,
+    )
+    ranked_all = search_jobs(filtered, title=chosen_title, description=chosen_description)
+    page_size = _page_size(limit)
+    start = (max(page, 1) - 1) * page_size
+    page_rows = ranked_all[start : start + page_size]
+    hint = None
+    if not pool:
+        hint = _empty_cache_hint()
+    elif not filtered:
+        hint = "No listings matched these filters."
+    elif not ranked_all:
+        hint = "No listings matched this title and description."
+    payload = {
+        "ok": True,
+        "matched_on": matched_on(chosen_title, chosen_description),
+        "title": chosen_title,
+        "description": chosen_description,
+        "jobs": _with_time_ago(page_rows),
+        "count": len(page_rows),
+        "total": len(ranked_all),
+        "limit": page_size,
+        "offset": start,
+        "pagination": _pagination(len(ranked_all), page_size, start),
+        "hint": hint,
+        "source": "mysql" if mysql_configured() else "json",
+        **cache_meta(),
+    }
+    return payload
+
+
+@app.get("/api/jobs/search", summary="Search jobs by title and description")
+def search_jobs_get(
+    title: str = Query("", max_length=200, description="Role to find, for example Full Stack Developer"),
+    job_title: str = Query("", max_length=200, description="Alias for title"),
+    description: str = Query(
+        "",
+        max_length=8000,
+        description="Skills or duties to find in the posting",
+    ),
+    state: str = Query("All"),
+    platform: str = Query("All"),
+    days: int = Query(0, description="0 returns every job. 1, 3, or 7 keep a shorter window."),
+    city: str = Query(""),
+    work_model: str = Query("", description="Comma-separated: remote, hybrid, onsite"),
+    job_type: str = Query("", description="Comma-separated: fulltime, contract, parttime, internship"),
+    experience_level: str = Query(""),
+    visa_sponsorship: str = Query("", description="yes or no"),
+    clearance_required: str = Query("", description="yes or no"),
+    saudi_national_required: str = Query("", description="yes or no"),
+    years: int | None = Query(None, ge=0, le=40),
+    limit: int = Query(20, ge=1, le=100),
+    page: int = Query(1, ge=1),
+):
+    """Rank stored jobs against a role title and a description.
+
+    The title is matched against listing titles. The description is matched
+    against the listing title, skills, and description. Send either field or both.
+    The same location and listing filters as `/api/jobs` apply before ranking.
+    """
+    return _search_jobs_payload(
+        title=title,
+        job_title=job_title,
+        description=description,
+        state=state,
+        platform=platform,
+        days=days,
+        city=city,
+        work_model=work_model,
+        job_type=job_type,
+        experience_level=experience_level,
+        visa_sponsorship=visa_sponsorship,
+        clearance_required=clearance_required,
+        saudi_national_required=saudi_national_required,
+        years=years,
+        limit=limit,
+        page=page,
+    )
+
+
+@app.post("/api/jobs/search", summary="Search jobs by title and description")
+def search_jobs_post(body: JobSearchRequest):
+    """Rank stored jobs against a role title and a description.
+
+    Use POST when the description is long. `job_title` is an alias for `title`.
+    """
+    return _search_jobs_payload(
+        title=body.title,
+        job_title=body.job_title,
+        description=body.description,
+        state=body.state,
+        platform=body.platform,
+        days=body.days,
+        city=body.city,
+        work_model=body.work_model,
+        job_type=body.job_type,
+        experience_level=body.experience_level,
+        visa_sponsorship=body.visa_sponsorship,
+        clearance_required=body.clearance_required,
+        saudi_national_required=body.saudi_national_required,
+        years=body.years,
+        limit=body.limit,
+        page=body.page,
+    )
 
 
 class CompanyCareersRequest(BaseModel):

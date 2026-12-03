@@ -28,6 +28,7 @@ US jobs only. Remote + named US states. Foreign listings are dropped.
 | GET | `/api/health` | Liveness (`jobs_list` and `jobs_recommend`) |
 | GET | `/api/filters` | States, boards, and day options for dropdowns |
 | GET | `/api/jobs` | Cached listings, filterable |
+| GET, POST | `/api/jobs/search` | Rank listings by a role title and a description |
 | POST | `/api/scrape` | Scrape boards, save to MySQL, return this run |
 | GET | `/api/scrape/status` | MySQL + last scrape + next schedule |
 | GET | `/api/recommend` | Contract |
@@ -85,6 +86,59 @@ Query flags:
 | `offset` | `0` | Skip this many matches. Ignored when `page` is set |
 
 Next page: raise `page` by 1, or add `limit` to `offset`. `pagination.has_next` is false on the last page.
+
+## Search by title and description
+
+Ranks stored jobs against a role title and free text. The title is compared with listing titles. The description is compared with the listing title, skills, and description. Send either field, or both. `job_title` is an alias for `title`.
+
+This is separate from `/api/jobs?keywords=`, which keeps a row only when every keyword appears somewhere in the listing. Search ranks by overlap and returns `match.score` from 1 to 100.
+
+```bash
+curl "{BASE_URL}/api/jobs/search?title=Full%20Stack%20Developer&description=React,%20TypeScript,%20Node.js&limit=20&page=1"
+```
+
+```bash
+curl -X POST "{BASE_URL}/api/jobs/search" ^
+  -H "Content-Type: application/json" ^
+  -d "{\"title\":\"Full Stack Developer\",\"description\":\"React, TypeScript, Node.js\",\"city\":\"Riyadh\",\"work_model\":\"onsite\",\"limit\":20}"
+```
+
+JavaScript:
+
+```js
+const res = await fetch(`${BASE_URL}/api/jobs/search`, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({
+    title: "Full Stack Developer",
+    description: "React, TypeScript, Node.js",
+    state: "All",
+    city: "",
+    work_model: "",
+    job_type: "",
+    experience_level: "",
+    visa_sponsorship: "",
+    limit: 20,
+    page: 1,
+  }),
+});
+const data = await res.json();
+if (!res.ok) throw new Error(data.detail || "Job search failed");
+// data.matched_on is "title", "description", or "title_and_description"
+// data.jobs[0].match.score is 1-100
+// data.jobs[0].match.title_match is true when the title overlapped
+```
+
+| Field | Default | Notes |
+| --- | --- | --- |
+| `title` or `job_title` | `""` | Role to find. At least one of title or description is required |
+| `description` | `""` | Skills or duties. Use POST when this text is long |
+| `state`, `platform`, `days`, `city` | same as `/api/jobs` | Applied before ranking |
+| `work_model`, `job_type`, `experience_level`, `visa_sponsorship`, `clearance_required`, `saudi_national_required`, `years` | blank | Same dropdown filters as `/api/jobs` |
+| `limit` | `20` | Page size, max **100** |
+| `page` | `1` | 1-based page |
+
+`400` when both `title` and `description` are empty. `hint` is a string when nothing matched. Otherwise `null`.
 
 ## Refresh listings (scrape)
 
@@ -353,7 +407,7 @@ JSON `{ "detail": "..." }`.
 
 | Status | When |
 | --- | --- |
-| 400 | No skills, and resume / text had none. Or the saved candidate has no skills |
+| 400 | No skills, and resume / text had none. Or the saved candidate has no skills. Or `/api/jobs/search` was called with no title and no description |
 | 404 | `candidate_id` was never saved with PUT `/api/candidates/{candidate_id}` |
 | 409 | A scrape is already running (`refresh=true` or `/api/scrape`) |
 | 413 | Resume file larger than 8 MB |
