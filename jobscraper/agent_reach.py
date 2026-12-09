@@ -798,7 +798,7 @@ def _read_json(url: str) -> dict | None:
         url,
         headers={"Accept": "application/json", "User-Agent": DICE_HEADERS["User-Agent"]},
     )
-    with urllib.request.urlopen(request, timeout=25) as response:
+    with urllib.request.urlopen(request, timeout=40) as response:
         payload = json.loads(response.read().decode("utf-8", "ignore"))
     return payload if isinstance(payload, dict) else None
 

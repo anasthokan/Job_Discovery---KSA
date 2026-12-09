@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from jobscraper.preferred_jobs import (
     INDUSTRIES,
+    _public_job,
     detect_industry,
     jobs_for_profile,
     keep_saudi_location,
@@ -121,6 +122,57 @@ class PreferredJobsTests(unittest.TestCase):
         self.assertEqual(payload["jobs"][0]["company"], "Tabby")
         saved = json.loads(self.cache.read_text(encoding="utf-8"))
         self.assertEqual(saved["industries"]["Fintech"]["jobs"][0]["title"], "New role")
+
+    def test_public_job_keeps_the_full_description(self):
+        body = "Lead the Riyadh architecture practice. " * 40
+        job = _public_job(
+            {
+                "title": "Technical Architect",
+                "company": "Salesforce",
+                "location": "Riyadh",
+                "url": "https://salesforce.wd12.myworkdayjobs.com/job/1",
+                "platform": "Workday",
+                "description": body,
+            },
+            "Salesforce",
+        )
+        self.assertIsNotNone(job)
+        self.assertGreater(len(job["description"]), 400)
+        self.assertIn("Lead the Riyadh architecture practice.", job["description"])
+
+    def test_blank_cached_description_is_loaded_from_the_posting(self):
+        job = {
+            "title": "Technical Architect",
+            "company": "Salesforce",
+            "location": "Saudi Arabia - Riyadh",
+            "url": "https://salesforce.wd12.myworkdayjobs.com/en-US/External_Career_Site/job/Saudi-Arabia---Riyadh/Technical-Architect_JR359403",
+            "platform": "Workday",
+            "posted_at": "Posted 11 Days Ago",
+            "description": "",
+        }
+        self.cache.write_text(
+            json.dumps({"industries": {"Technology": _entry("Technology", [job])}}),
+            encoding="utf-8",
+        )
+        body = (
+            "About Salesforce\n\n"
+            "The Technical Architect owns the customer solution in Riyadh, "
+            "including integration design, delivery governance, and the technical roadmap."
+        )
+
+        def fake_description(url: str):
+            self.assertIn("Technical-Architect_JR359403", url)
+            return body, True
+
+        with patch("jobscraper.agent_reach.career_description", side_effect=fake_description):
+            payload = jobs_for_profile(
+                {"work_history": [{"company": "Salesforce", "job_title": "Architect", "end_date": "Present"}]}
+            )
+        text = payload["jobs"][0]["description"]
+        self.assertIn("owns the customer solution in Riyadh", text)
+        self.assertGreater(len(text), 120)
+        saved = json.loads(self.cache.read_text(encoding="utf-8"))
+        self.assertIn("owns the customer solution in Riyadh", saved["industries"]["Technology"]["jobs"][0]["description"])
 
     def test_saudi_location_filter(self):
         self.assertTrue(keep_saudi_location(""))

@@ -12,7 +12,7 @@ import logging
 import os
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout, as_completed
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlparse
@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CACHE_FILE = ROOT / "data" / "preferred_jobs.json"
 MAX_AGE = timedelta(days=30)
 _LOCK = threading.Lock()
+_DESC_LOCK = threading.Lock()
 _TAG = re.compile(r"<[^>]+>")
 _PRESENT = re.compile(r"present|current", re.I)
 _KSA = re.compile(
@@ -488,7 +489,7 @@ def jobs_for_profile(profile: dict | None, *, refresh: bool = False, scraper=Non
         return payload
     cached = _cached_industry(industry)
     if cached and not refresh and _fresh(cached):
-        return _fill(payload, cached, "")
+        return _fill(payload, _ensure_descriptions(industry, cached), "")
     if not _LOCK.acquire(blocking=False):
         if cached:
             return _fill(payload, cached, "A scrape is already running. Showing the last saved jobs.")
@@ -497,10 +498,11 @@ def jobs_for_profile(profile: dict | None, *, refresh: bool = False, scraper=Non
     try:
         cached = _cached_industry(industry)
         if cached and not refresh and _fresh(cached):
-            return _fill(payload, cached, "")
+            return _fill(payload, _ensure_descriptions(industry, cached), "")
         scrape = scraper or scrape_industry
         entry = scrape(industry, include_portals=False, portal_limit=2)
         _store_industry(industry, entry)
+        entry = _ensure_descriptions(industry, entry)
         message = ""
         if not entry.get("jobs"):
             message = "Career pages were read, but no open Saudi jobs were listed."
@@ -535,6 +537,95 @@ def scheduled_preferred_scrape() -> None:
 
 def _enabled() -> bool:
     return (os.getenv("PREFERRED_JOBS_ENABLED") or "true").strip().lower() not in {"0", "false", "no", "off"}
+
+
+def _checked_recently(entry: dict) -> bool:
+    stamp = str(entry.get("descriptions_checked_at") or "").strip()
+    if not stamp:
+        return False
+    try:
+        checked = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - checked < timedelta(minutes=10)
+
+
+def _blank_description_jobs(jobs: list[dict]) -> list[dict]:
+    pending = []
+    for job in jobs:
+        if not isinstance(job, dict) or not _description_is_short(job):
+            continue
+        url = str(job.get("url") or "").strip()
+        if _can_load_description(url):
+            pending.append(job)
+    return pending
+
+
+def _load_posting_description(job: dict) -> tuple[dict, str]:
+    from jobscraper.agent_reach import career_description
+
+    try:
+        text, supported = career_description(str(job.get("url") or ""))
+    except Exception:
+        log.info("Preferred description fetch failed for %s", job.get("url"), exc_info=True)
+        return job, ""
+    if not supported:
+        return job, ""
+    return job, _description_text(text)
+
+
+def _fill_blank_descriptions(jobs: list[dict], on_change=None) -> bool:
+    """Read employer pages for roles whose About the Role text was never stored."""
+    pending = _blank_description_jobs(jobs)
+    if not pending:
+        return False
+    changed = False
+    pool = ThreadPoolExecutor(max_workers=min(6, len(pending)), thread_name_prefix="preferred-desc")
+    futures = [pool.submit(_load_posting_description, job) for job in pending]
+    try:
+        for future in as_completed(futures, timeout=55):
+            try:
+                job, text = future.result()
+            except Exception:
+                log.exception("Preferred description fill failed")
+                continue
+            if len(text) < 120:
+                continue
+            job["description"] = text
+            changed = True
+            if on_change:
+                on_change()
+    except FuturesTimeout:
+        log.info("Preferred description fill timed out with %s roles still short", len(pending))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return changed
+
+
+def _ensure_descriptions(industry: str, entry: dict) -> dict:
+    """Fill blank cached descriptions once, then reuse them for the rest of the month."""
+    if not isinstance(entry, dict):
+        return entry
+    if not _blank_description_jobs(list(entry.get("jobs") or [])):
+        return entry
+    if _checked_recently(entry):
+        return entry
+    if not _DESC_LOCK.acquire(timeout=60):
+        return entry
+    try:
+        current = _cached_industry(industry) or entry
+        jobs = list(current.get("jobs") or [])
+        if not _blank_description_jobs(jobs) or _checked_recently(current):
+            return current
+        _fill_blank_descriptions(jobs, on_change=lambda: _store_industry(industry, current))
+        if _blank_description_jobs(jobs):
+            current["descriptions_checked_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        else:
+            current.pop("descriptions_checked_at", None)
+        _store_industry(industry, current)
+        return current
+    finally:
+        _DESC_LOCK.release()
 
 
 def _fill(payload: dict, entry: dict, message: str) -> dict:
@@ -688,6 +779,35 @@ def _plain(value: str, limit: int = 400) -> str:
     return re.sub(r"\s+", " ", text).strip()[:limit]
 
 
+def _description_text(value: str, limit: int = 12000) -> str:
+    """Posting body for About the Role. Paragraphs stay; tags do not."""
+    text = _TAG.sub("\n", value or "")
+    text = (
+        text.replace("&amp;", "&")
+        .replace("&nbsp;", " ")
+        .replace("&#39;", "'")
+        .replace("&quot;", '"')
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+    )
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.split("\n")]
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(line for line in lines if line))
+    return text.strip()[:limit]
+
+
+def _description_is_short(job: dict) -> bool:
+    return len(_description_text(str(job.get("description") or ""), 800)) < 120
+
+
+_DESCRIPTION_HOSTS = ("myworkdayjobs.com", "greenhouse.io", "lever.co", "smartrecruiters.com")
+
+
+def _can_load_description(url: str) -> bool:
+    host = urlparse(url).netloc.lower()
+    return any(token in host for token in _DESCRIPTION_HOSTS)
+
+
 def _career_home(url: str) -> str:
     if "/jobs/" in url:
         return url.split("/jobs/", 1)[0]
@@ -709,7 +829,7 @@ def _public_job(job: dict, company: str) -> dict | None:
         "url": url[:1000],
         "platform": _plain(str(job.get("platform") or "Career page"), 40) or "Career page",
         "posted_at": str(job.get("posted_at") or "")[:40],
-        "description": _plain(str(job.get("description") or ""), 400),
+        "description": _description_text(str(job.get("description") or "")),
     }
 
 

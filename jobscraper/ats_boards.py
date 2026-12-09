@@ -509,11 +509,30 @@ def _workday_description(board: dict, path: str) -> str:
         f"https://{tenant}.{board['cluster']}.myworkdayjobs.com"
         f"/wday/cxs/{tenant}/{board['site']}{path}"
     )
-    data = _get_json(endpoint)
+    # The listing search does not include the posting body. This call does,
+    # and Workday often takes longer than the default page timeout.
+    data = _get_json(endpoint, timeout=40)
     if not isinstance(data, dict):
         return ""
     info = data.get("jobPostingInfo") if isinstance(data.get("jobPostingInfo"), dict) else {}
     return str(info.get("jobDescription") or "")
+
+
+def _attach_workday_descriptions(board: dict, items: list[dict]) -> None:
+    """Load posting text for the Saudi roles we will keep. Failures stay blank."""
+    if not items:
+        return
+
+    def load(item: dict) -> None:
+        try:
+            item["description"] = _workday_description(board, str(item.get("path") or ""))
+        except Exception:
+            log.exception("Workday description failed for %s", item.get("path"))
+            item["description"] = ""
+
+    workers = min(4, len(items))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(load, items))
 
 
 def _load_workday(board: dict) -> list[dict]:
@@ -562,13 +581,10 @@ def _load_workday(board: dict) -> list[dict]:
             total = int(data.get("total") or 0)
             if total and offset >= total:
                 break
+    kept = [item for item in found.values() if _keep(item["location"], "Workday", "")]
+    _attach_workday_descriptions(board, kept[:_DETAIL_CAP])
     jobs = []
-    described = 0
-    for item in found.values():
-        description = ""
-        if described < _DETAIL_CAP and _keep(item["location"], "Workday", ""):
-            description = _workday_description(board, item["path"])
-            described += 1
+    for item in kept:
         job = _job(
             source="Workday",
             job_id=f"{tenant}-{item['path'].rstrip('/').split('/')[-1][:80]}",
@@ -577,7 +593,7 @@ def _load_workday(board: dict) -> list[dict]:
             location=item["location"],
             url=item["url"],
             posted_at=item["posted"],
-            description=description,
+            description=str(item.get("description") or ""),
         )
         if job:
             jobs.append(job)
