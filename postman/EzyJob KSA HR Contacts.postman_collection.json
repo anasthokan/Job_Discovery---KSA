@@ -1,0 +1,183 @@
+{
+  "info": {
+    "name": "EzyJob KSA HR Contacts",
+    "description": "Company-wise HR emails and phone numbers.\n\nNo auth.\n\nProduction: https://agentsksa.atozeesolutions.com\nLocal: http://127.0.0.1:9002\n\nThe scrape runs once a week (Sunday 03:00 Asia/Riyadh). POST /api/hr-contacts/scrape starts the same company-wise run and returns immediately. Poll status until running is false.\n\nRestart the API after pulling this change, then call Health and confirm hr_contacts is true.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://agentsksa.atozeesolutions.com",
+      "type": "string"
+    },
+    {
+      "key": "company",
+      "value": "Sadita Holding Company",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/health",
+        "description": "Expect hr_contacts: true. hr_contacts_feed shows the weekly schedule and saved counts."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('health is up', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "pm.test('hr contacts api is flagged', function () { pm.expect(data.hr_contacts).to.eql(true); });",
+              "pm.test('weekly schedule is present', function () {",
+              "  pm.expect(data.hr_contacts_feed.schedule.cadence).to.eql('weekly');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "HR contacts list",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/hr-contacts?has_email=true&limit=20&page=1",
+          "host": ["{{base_url}}"],
+          "path": ["api", "hr-contacts"],
+          "query": [
+            { "key": "company", "value": "", "disabled": true },
+            { "key": "q", "value": "", "disabled": true },
+            { "key": "has_email", "value": "true" },
+            { "key": "has_phone", "value": "", "disabled": true },
+            { "key": "limit", "value": "20" },
+            { "key": "page", "value": "1" }
+          ]
+        },
+        "description": "Company-wise HR mail and mobile list. Each row has email, phone, emails, and phones."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('list returns 200', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "pm.test('contacts are grouped by company', function () {",
+              "  pm.expect(data.ok).to.eql(true);",
+              "  pm.expect(data.contacts).to.be.an('array');",
+              "  pm.expect(data.schedule.cadence).to.eql('weekly');",
+              "});",
+              "pm.test('email rows include company and emails', function () {",
+              "  data.contacts.forEach(function (row) {",
+              "    pm.expect(row.company).to.be.a('string').and.not.empty;",
+              "    pm.expect(row.emails).to.be.an('array').that.is.not.empty;",
+              "  });",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "HR contacts for one company",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/api/hr-contacts/lookup?company={{company}}",
+          "host": ["{{base_url}}"],
+          "path": ["api", "hr-contacts", "lookup"],
+          "query": [
+            { "key": "company", "value": "{{company}}" },
+            { "key": "refresh", "value": "false", "disabled": true }
+          ]
+        },
+        "description": "Hiring email and phone for one company. refresh=true reads the public career and contact pages again."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('lookup returns 200', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "pm.test('company contact has email or phone fields', function () {",
+              "  pm.expect(data.contact).to.be.an('object');",
+              "  pm.expect(data.contact.emails).to.be.an('array');",
+              "  pm.expect(data.contact.phones).to.be.an('array');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "HR contacts status",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": "{{base_url}}/api/hr-contacts/status",
+        "description": "running, cached counts, last scrape, and weekly schedule."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('status returns 200', function () { pm.response.to.have.status(200); });",
+              "const data = pm.response.json();",
+              "pm.test('status reports weekly scrape', function () {",
+              "  pm.expect(data.schedule.cadence).to.eql('weekly');",
+              "  pm.expect(data.schedule.day).to.be.a('string');",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "response": []
+    },
+    {
+      "name": "Scrape HR contacts",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"fetch_pages\": false\n}",
+          "options": { "raw": { "language": "json" } }
+        },
+        "url": "{{base_url}}/api/hr-contacts/scrape",
+        "description": "Starts the company-wise scrape and returns immediately. Set fetch_pages true to also read public career and contact pages. The weekly job does the same run."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "exec": [
+              "pm.test('scrape starts or is already running', function () {",
+              "  pm.expect(pm.response.code).to.be.oneOf([200, 409]);",
+              "});"
+            ],
+            "type": "text/javascript"
+          }
+        }
+      ],
+      "response": []
+    }
+  ]
+}

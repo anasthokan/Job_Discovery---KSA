@@ -59,6 +59,14 @@ from jobscraper.events import (
 )
 from jobscraper.gulfdevjobs import gulfdevjobs_status, sync_gulf_jobs
 from jobscraper.headcount import headcount_status, interval_minutes as headcount_interval, scheduled as headcount_scheduled, sync_headcount
+from jobscraper.hr_contacts import (
+    HrContactsError,
+    list_contacts as list_hr_contacts,
+    lookup_company as lookup_hr_contact,
+    scrape_status as hr_contacts_status,
+    scheduled_hr_contacts_scrape,
+    start_scrape_background as start_hr_contacts_scrape,
+)
 from jobscraper.job_search import matched_on, search_jobs
 from jobscraper.jobspy_source import board_scrape_block
 from jobscraper.sources import (
@@ -314,7 +322,8 @@ def _start_scheduler() -> BackgroundScheduler | None:
     scrape_on = _truthy("SCRAPE_SCHEDULE_ENABLED", "true")
     report = digest_status()
     preferred = preferred_status()
-    if not scrape_on and not report["enabled"] and not preferred["enabled"]:
+    hr_feed = hr_contacts_status()
+    if not scrape_on and not report["enabled"] and not preferred["enabled"] and not hr_feed["enabled"]:
         log.info("Scrape schedule disabled")
         return None
     tz_name = _env("SCRAPE_TZ", "Asia/Riyadh") or "Asia/Riyadh"
@@ -354,6 +363,26 @@ def _start_scheduler() -> BackgroundScheduler | None:
             misfire_grace_time=6 * 3600,
         )
         log.info("Preferred jobs scrape: day 1 at 04:00 %s", tz_name)
+    if hr_feed["enabled"]:
+        hr_schedule = hr_feed.get("schedule") or {}
+        scheduler.add_job(
+            scheduled_hr_contacts_scrape,
+            "cron",
+            day_of_week=hr_schedule.get("day") or "sun",
+            hour=int(hr_schedule.get("hour") or 3),
+            minute=0,
+            id="hr-contacts",
+            replace_existing=True,
+            max_instances=1,
+            coalesce=True,
+            misfire_grace_time=6 * 3600,
+        )
+        log.info(
+            "HR contacts scrape: weekly %s at %02d:00 %s",
+            hr_schedule.get("day") or "sun",
+            int(hr_schedule.get("hour") or 3),
+            tz_name,
+        )
     if not scrape_on:
         scheduler.start()
         log.info("Scrape schedule disabled")
@@ -1733,6 +1762,7 @@ def health():
         "jobs_recommend": True,
         "company_careers": True,
         "preferred_jobs": True,
+        "hr_contacts": True,
         "events": True,
         "country": "Saudi Arabia",
         "save_fix": 4,
@@ -1763,6 +1793,7 @@ def health():
         "ats_boards": ats_boards_status(),
         "events_feed": events_status(),
         "preferred_jobs_feed": preferred_status(),
+        "hr_contacts_feed": hr_contacts_status(),
         "inactive_sources": inactive_source_ids(),
         "whatsapp_group": _whatsapp_group_status(),
     }
@@ -2145,6 +2176,101 @@ def company_careers(
 def company_careers_post(body: CompanyCareersRequest):
     """Find the company's public career page and return the jobs listed there."""
     return _company_careers(body.company, body.location, body.limit, body.refresh)
+
+
+class HrContactsRequest(BaseModel):
+    company: str = Field("", max_length=120, description="Company name, for example Sadita or Aramco")
+    q: str = Field("", max_length=120, description="Search company, email, or phone")
+    has_email: bool | None = Field(None, description="true keeps companies that have an HR email")
+    has_phone: bool | None = Field(None, description="true keeps companies that have a phone number")
+    limit: int = Field(50, ge=1, le=200)
+    page: int = Field(1, ge=1)
+
+
+class HrContactLookupRequest(BaseModel):
+    company: str = Field(..., min_length=2, max_length=120)
+    refresh: bool = Field(False, description="Read this company's public career and contact pages again")
+
+
+class HrContactsScrapeRequest(BaseModel):
+    fetch_pages: bool | None = Field(None, description="Read public career and contact pages. Default follows HR_CONTACTS_FETCH_PAGES")
+    limit: int | None = Field(None, ge=1, le=2000, description="How many companies to scrape in this run")
+
+
+def _hr_bool(value: str) -> bool | None:
+    text = (value or "").strip().lower()
+    if text in {"1", "true", "yes"}:
+        return True
+    if text in {"0", "false", "no"}:
+        return False
+    return None
+
+
+@app.get("/api/hr-contacts", summary="HR emails and phone numbers, company by company")
+def hr_contacts(
+    company: str = Query("", max_length=120, description="Company name, for example Sadita or Aramco"),
+    q: str = Query("", max_length=120, description="Search company, email, or phone"),
+    has_email: str = Query("", description="true or false"),
+    has_phone: str = Query("", description="true or false"),
+    limit: int = Query(50, ge=1, le=200),
+    page: int = Query(1, ge=1),
+):
+    """Saved HR mail and mobile list. The scrape refreshes this list once a week."""
+    return list_hr_contacts(
+        company=company,
+        q=q,
+        has_email=_hr_bool(has_email),
+        has_phone=_hr_bool(has_phone),
+        limit=limit,
+        page=page,
+    )
+
+
+@app.post("/api/hr-contacts", summary="HR emails and phone numbers, company by company")
+def hr_contacts_post(body: HrContactsRequest):
+    """Same list as GET. Use this when the app sends a JSON body."""
+    return list_hr_contacts(
+        company=body.company,
+        q=body.q,
+        has_email=body.has_email,
+        has_phone=body.has_phone,
+        limit=body.limit,
+        page=body.page,
+    )
+
+
+@app.get("/api/hr-contacts/status", summary="HR contacts scrape status and weekly schedule")
+def hr_contacts_scrape_status():
+    return hr_contacts_status()
+
+
+@app.get("/api/hr-contacts/lookup", summary="HR email and phone for one company")
+def hr_contact_lookup(
+    company: str = Query(..., min_length=2, max_length=120),
+    refresh: bool = Query(False, description="Read this company's public career and contact pages again"),
+):
+    try:
+        return lookup_hr_contact(company, refresh=refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/hr-contacts/lookup", summary="HR email and phone for one company")
+def hr_contact_lookup_post(body: HrContactLookupRequest):
+    try:
+        return lookup_hr_contact(body.company, refresh=body.refresh)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/hr-contacts/scrape", summary="Scrape HR emails and phones company by company")
+def hr_contacts_scrape(body: HrContactsScrapeRequest | None = None):
+    """Start the company-wise scrape and return immediately. The weekly job does the same run."""
+    payload = body or HrContactsScrapeRequest()
+    try:
+        return start_hr_contacts_scrape(fetch_pages=payload.fetch_pages, limit=payload.limit)
+    except HrContactsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/api/preferred-jobs/{candidate_id}", summary="Career-page jobs for this user's industry")
