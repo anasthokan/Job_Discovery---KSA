@@ -63,6 +63,7 @@ from jobscraper.hr_contacts import (
     HrContactsError,
     list_contacts as list_hr_contacts,
     lookup_company as lookup_hr_contact,
+    resume_if_needed as resume_hr_contacts_scrape,
     scrape_status as hr_contacts_status,
     scheduled_hr_contacts_scrape,
     start_scrape_background as start_hr_contacts_scrape,
@@ -369,7 +370,7 @@ def _start_scheduler() -> BackgroundScheduler | None:
             scheduled_hr_contacts_scrape,
             "cron",
             day_of_week=hr_schedule.get("day") or "sun",
-            hour=int(hr_schedule.get("hour") or 3),
+            hour=int(hr_schedule.get("hour", 3)),
             minute=0,
             id="hr-contacts",
             replace_existing=True,
@@ -380,9 +381,10 @@ def _start_scheduler() -> BackgroundScheduler | None:
         log.info(
             "HR contacts scrape: weekly %s at %02d:00 %s",
             hr_schedule.get("day") or "sun",
-            int(hr_schedule.get("hour") or 3),
+            int(hr_schedule.get("hour", 3)),
             tz_name,
         )
+        resume_hr_contacts_scrape()
     if not scrape_on:
         scheduler.start()
         log.info("Scrape schedule disabled")
@@ -2183,6 +2185,7 @@ class HrContactsRequest(BaseModel):
     q: str = Field("", max_length=120, description="Search company, email, or phone")
     has_email: bool | None = Field(None, description="true keeps companies that have an HR email")
     has_phone: bool | None = Field(None, description="true keeps companies that have a phone number")
+    include_empty: bool = Field(False, description="true also returns companies with no email or phone")
     limit: int = Field(50, ge=1, le=200)
     page: int = Field(1, ge=1)
 
@@ -2194,7 +2197,7 @@ class HrContactLookupRequest(BaseModel):
 
 class HrContactsScrapeRequest(BaseModel):
     fetch_pages: bool | None = Field(None, description="Read public career and contact pages. Default follows HR_CONTACTS_FETCH_PAGES")
-    limit: int | None = Field(None, ge=1, le=2000, description="How many companies to scrape in this run")
+    limit: int | None = Field(None, ge=1, le=5000, description="How many company websites to open in this run")
 
 
 def _hr_bool(value: str) -> bool | None:
@@ -2212,15 +2215,17 @@ def hr_contacts(
     q: str = Query("", max_length=120, description="Search company, email, or phone"),
     has_email: str = Query("", description="true or false"),
     has_phone: str = Query("", description="true or false"),
+    include_empty: bool = Query(False, description="true also returns companies with no email or phone"),
     limit: int = Query(50, ge=1, le=200),
     page: int = Query(1, ge=1),
 ):
-    """Saved HR mail and mobile list. The scrape refreshes this list once a week."""
+    """Companies with a saved HR email or phone. The scrape refreshes this list once a week."""
     return list_hr_contacts(
         company=company,
         q=q,
         has_email=_hr_bool(has_email),
         has_phone=_hr_bool(has_phone),
+        include_empty=include_empty,
         limit=limit,
         page=page,
     )
@@ -2234,6 +2239,7 @@ def hr_contacts_post(body: HrContactsRequest):
         q=body.q,
         has_email=body.has_email,
         has_phone=body.has_phone,
+        include_empty=body.include_empty,
         limit=body.limit,
         page=body.page,
     )

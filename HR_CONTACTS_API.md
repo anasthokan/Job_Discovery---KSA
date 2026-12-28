@@ -15,7 +15,9 @@ Interactive try-out: [https://agentsksa.atozeesolutions.com/docs](https://agents
 3. **Scrape** — read saved job listings and public career/contact pages, then save the company-wise list
 4. **Schedule** — the scrape runs **once a week** (default Sunday 03:00 Asia/Riyadh)
 
-Contacts come from hiring emails and phone numbers already published on job listings, then from the company's public careers and contact pages. Companies that are not in the jobs table are included from the companies directory and the preferred-employer catalog. For those companies the scrape finds the public career page first. Personal user phones on this platform are not part of this list.
+Contacts come from hiring emails and phone numbers already published on job listings, then from each company's own website and its careers and contact pages. Companies that are not in the jobs table are included from the companies directory and the preferred-employer catalog. When a company's website is unknown, the scrape looks it up by company name. Job boards and applicant-tracking portals such as Workday are never used as the company website. Personal user phones on this platform are not part of this list.
+
+The scrape saves results as it goes. If the API restarts during a scrape, or no list has been saved yet, the scrape continues in the background.
 
 ## Endpoints
 
@@ -55,8 +57,11 @@ if (!res.ok) throw new Error(data.detail || "HR contacts failed");
 | `q` | `""` | Search company, email, phone, or website |
 | `has_email` | | `true` keeps companies with an HR email |
 | `has_phone` | | `true` keeps companies with a phone number |
+| `include_empty` | `false` | `true` also returns companies with no email or phone |
 | `limit` | `50` | 1 to 200 |
 | `page` | `1` | |
+
+By default the list only contains companies with an email or a phone. Companies with both come first. `scraping: true` in the response means more contacts are still being added.
 
 Example contact:
 
@@ -75,7 +80,7 @@ Example contact:
 }
 ```
 
-`email` and `phone` are the first values. `emails` and `phones` hold every public hiring contact found for that company.
+`email` and `phone` are the first values. `emails` and `phones` hold every public hiring contact found for that company. `sources` lists where they came from: `job_listing`, `company_page`, or `same_company` (another branch on the same website).
 
 ## One company
 
@@ -100,5 +105,7 @@ HR_CONTACTS_ENABLED=true
 HR_CONTACTS_DAY=sun
 HR_CONTACTS_HOUR=3
 HR_CONTACTS_FETCH_PAGES=true
-HR_CONTACTS_MAX_COMPANIES=1200
+HR_CONTACTS_MAX_COMPANIES=1500
 ```
+
+`HR_CONTACTS_MAX_COMPANIES` limits how many company websites one run opens (up to 5000). Job listings are read for every company.

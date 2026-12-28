@@ -57,11 +57,12 @@
             { "key": "q", "value": "", "disabled": true },
             { "key": "has_email", "value": "true" },
             { "key": "has_phone", "value": "", "disabled": true },
+            { "key": "include_empty", "value": "false", "disabled": true },
             { "key": "limit", "value": "20" },
             { "key": "page", "value": "1" }
           ]
         },
-        "description": "Company-wise HR mail and mobile list. Each row has email, phone, emails, and phones."
+        "description": "Company-wise HR mail and mobile list. Only companies with an email or phone are returned unless include_empty=true. Each row has email, phone, emails, and phones."
       },
       "event": [
         {
@@ -158,11 +159,11 @@
         ],
         "body": {
           "mode": "raw",
-          "raw": "{\n  \"fetch_pages\": false\n}",
+          "raw": "{\n  \"fetch_pages\": true\n}",
           "options": { "raw": { "language": "json" } }
         },
         "url": "{{base_url}}/api/hr-contacts/scrape",
-        "description": "Starts the company-wise scrape and returns immediately. Set fetch_pages true to also read public career and contact pages. The weekly job does the same run."
+        "description": "Starts the company-wise scrape and returns immediately. fetch_pages true also reads each company's own website. The weekly job does the same run."
       },
       "event": [
         {
