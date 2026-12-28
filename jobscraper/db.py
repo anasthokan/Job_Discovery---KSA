@@ -3373,6 +3373,18 @@ _TERM_SKIP = {
     "yes",
     "no",
 }
+_TERM_LEVELS = {
+    "advanced",
+    "basic",
+    "beginner",
+    "expert",
+    "fluent",
+    "intermediate",
+    "native",
+    "professional",
+}
+_HEX_ID = re.compile(r"^[0-9a-f]{16,}$", re.I)
+_ID_TOKEN = re.compile(r"^[A-Za-z]{1,8}\d{2,}[A-Za-z0-9]*$")
 _CATALOG_SKIP_TABLES = {
     "jobs",
     "companies",
@@ -3388,7 +3400,13 @@ def _clean_search_term(value) -> str | None:
     text = str(value or "").strip(" \t\r\n,;|/")
     if not text or len(text) < 2 or len(text) > 80 or len(text.split()) > 6:
         return None
-    if text.lower() in _TERM_SKIP:
+    key = text.lower()
+    if key in _TERM_SKIP or key in _TERM_LEVELS:
+        return None
+    compact = key.replace("-", "")
+    if _HEX_ID.match(compact) or _ID_TOKEN.match(text):
+        return None
+    if not re.search(r"[A-Za-z\u0600-\u06FF]", text):
         return None
     return text
 
@@ -3446,7 +3464,7 @@ def _append_related(chosen: list[str], limit: int) -> list[str]:
     extra: list[str] = []
     for term in chosen:
         for related in sorted(SKILL_RELATED.get(term.lower(), ())):
-            phrase = _title_search_term(related)
+            phrase = _clean_search_term(_title_search_term(related))
             if not phrase or phrase.lower() in seen:
                 continue
             seen.add(phrase.lower())
@@ -3462,12 +3480,20 @@ def _balance_terms(
     limit: int,
     titles: list[str] | None = None,
 ) -> list[str]:
-    titles = [item for item in (_title_search_term(value) for value in (titles or [])) if item]
+    titles = [item for item in (_clean_search_term(_title_search_term(value)) for value in (titles or [])) if item]
     titles = _unique_terms(titles)
     used = {item.lower() for item in titles}
-    certs = [item for item in _unique_terms(certs) if item.lower() not in used]
+    certs = [
+        item
+        for item in _unique_terms([term for term in (_clean_search_term(value) for value in certs) if term])
+        if item.lower() not in used
+    ]
     used.update(item.lower() for item in certs)
-    skills = [item for item in _unique_terms(skills) if item.lower() not in used]
+    skills = [
+        item
+        for item in _unique_terms([term for term in (_clean_search_term(value) for value in skills) if term])
+        if item.lower() not in used
+    ]
     chosen: list[str] = []
     seen: set[str] = set()
     buckets = (titles, certs, skills)
@@ -3678,7 +3704,10 @@ def _merge_search_terms(*groups: list[str], limit: int) -> list[str]:
     chosen: list[str] = []
     seen: set[str] = set()
     for group in groups:
-        for term in group:
+        for raw in group:
+            term = _clean_search_term(raw)
+            if not term:
+                continue
             key = term.lower()
             if key in seen:
                 continue

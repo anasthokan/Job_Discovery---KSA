@@ -74,7 +74,11 @@ def _get_json(url: str) -> dict:
         url,
         headers={
             "Accept": "application/json",
-            "User-Agent": "JobDiscoveryKSA/1.0",
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
         },
     )
     with urllib.request.urlopen(request, timeout=25) as response:

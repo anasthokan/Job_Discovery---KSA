@@ -12,7 +12,7 @@ function Write-Watch($message) {
 
 function Test-ApiHealthy {
   try {
-    $response = Invoke-WebRequest -Uri "http://127.0.0.1:9002/api/health" -TimeoutSec 8 -UseBasicParsing
+    $response = Invoke-WebRequest -Uri "http://127.0.0.1:9002/api/health" -TimeoutSec 20 -UseBasicParsing
     return ($response.StatusCode -eq 200)
   } catch {
     Write-Watch "health failed: $($_.Exception.Message)"

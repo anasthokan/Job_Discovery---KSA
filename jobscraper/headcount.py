@@ -210,6 +210,8 @@ def choose_pull(
     bill the same jobs again. ``budget`` and ``too_large`` mean do not call
     the list endpoint.
     """
+    if remaining <= 0:
+        return "budget"
     if full_count > max_pull:
         return "too_large"
     if not has_full:
@@ -221,8 +223,9 @@ def choose_pull(
         if days_since_full >= refresh_days and full_count <= remaining:
             return "full"
         return "noise"
-    if delta > remaining or delta > max_pull:
-        return "budget"
+    if delta > max_pull:
+        return "too_large"
+    # A change window larger than the leftover allowance still pulls what fits.
     return "incremental"
 
 
@@ -513,11 +516,12 @@ def _pull(params: dict, state: dict) -> tuple[list[dict], int, str | None, bool]
     complete = True
     seen_cursors: set[str] = set()
     for _page in range(1, 120):
-        if _remaining_budget(state) <= 0:
+        remaining_now = _remaining_budget(state)
+        if remaining_now <= 0:
             complete = False
             break
         page_params = dict(params)
-        page_params["limit"] = _PAGE_LIMIT
+        page_params["limit"] = min(_PAGE_LIMIT, remaining_now)
         if cursor:
             page_params["cursor"] = cursor
         try:

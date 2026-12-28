@@ -1465,9 +1465,9 @@ def run_spider(
         "-s",
         "LOG_LEVEL=INFO",
     ]
-    # Each term now reads three pages and four cities. A full run can take a few hours.
+    # Each term now reads three pages and four cities. A full run can take most of the day.
     # Jobs are saved after every page, so a timeout still keeps what was found.
-    timeout = 14400 if target >= 1000 else SCRAPE_TIMEOUT
+    timeout = 28800 if target >= 1000 else SCRAPE_TIMEOUT
     try:
         result = subprocess.run(
             cmd,
